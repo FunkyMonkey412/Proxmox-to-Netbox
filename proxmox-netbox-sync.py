@@ -67,28 +67,45 @@ def clear_nb_cache():
 
 
 def nb_api(method, endpoint, data=None, params=None):
-    """Raw API request to NetBox."""
+    """Raw API request to NetBox. Follows pagination for GET requests."""
     url = f"{NETBOX_URL}/api/{endpoint}/"
     headers = {"Authorization": f"Token {NETBOX_TOKEN}", "Content-Type": "application/json"}
-    
+
     # Always disable SSL verification for self-signed certs
     verify_ssl = False
-    
+
     if method == 'GET':
         response = session.get(url, headers=headers, params=params, verify=verify_ssl)
+        response.raise_for_status()
+        result = response.json() if response.content else None
+        # Follow pagination: accumulate all pages into a single results list
+        if isinstance(result, dict) and 'results' in result and result.get('next'):
+            all_results = list(result['results'])
+            next_url = result['next']
+            while next_url:
+                next_resp = session.get(next_url, headers=headers, verify=verify_ssl)
+                next_resp.raise_for_status()
+                next_data = next_resp.json()
+                all_results.extend(next_data.get('results', []))
+                next_url = next_data.get('next')
+            result['results'] = all_results
+            result['next'] = None
+        return result
     elif method == 'POST':
         response = session.post(url, headers=headers, json=data, verify=verify_ssl)
     elif method == 'PATCH':
-        # For PATCH, endpoint should be like 'virtualization/virtual-machines' 
+        # For PATCH, endpoint should be like 'virtualization/virtual-machines'
         # and data should contain 'id'
         obj_id = data.get('id') if data and isinstance(data, dict) else None
         if obj_id and '{' not in endpoint and '/' not in endpoint.split('/')[-1]:
             # endpoint doesn't already have an ID, append it
             url = f"{NETBOX_URL}/api/{endpoint}/{obj_id}/"
         response = session.patch(url, headers=headers, json=data, verify=verify_ssl)
+    elif method == 'DELETE':
+        response = session.delete(url, headers=headers, verify=verify_ssl)
     else:
         raise ValueError(f"Unsupported method: {method}")
-    
+
     response.raise_for_status()
     return response.json() if response.content else None
 
