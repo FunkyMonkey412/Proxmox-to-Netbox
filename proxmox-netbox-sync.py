@@ -171,11 +171,11 @@ def get_or_create_cluster():
 def get_vm_ip_addresses(node_name, vm_id, vm_type='qemu'):
     """Get IP addresses from VM using QEMU guest agent or LXC"""
     ip_addresses = []
-    
+
     try:
         if vm_type == 'qemu':
             network_data = proxmox.nodes(node_name).qemu(vm_id).agent.get('network-get-interfaces')
-            
+
             if network_data and 'result' in network_data:
                 for interface in network_data['result']:
                     if 'ip-addresses' in interface:
@@ -193,9 +193,10 @@ def get_vm_ip_addresses(node_name, vm_id, vm_type='qemu'):
                             prefix = ip_info.get('prefix', 24 if ip_type == 'ipv4' else 64)
                             ip_addresses.append({
                                 'address': f"{ip_address}/{prefix}",
-                                'interface': interface.get('name', 'unknown')
+                                'interface': interface.get('name', 'unknown'),
+                                'mac': interface.get('hardware-address', '')
                             })
-        
+
         elif vm_type == 'lxc':
             network_data = proxmox.nodes(node_name).lxc(vm_id).interfaces.get()
             for interface in network_data:
@@ -206,18 +207,26 @@ def get_vm_ip_addresses(node_name, vm_id, vm_type='qemu'):
                     if not ip.startswith('127.') and not ip.startswith('169.254.'):
                         ip_addresses.append({
                             'address': interface['inet'],
-                            'interface': interface.get('name', 'eth0')
+                            'interface': interface.get('name', 'eth0'),
+                            'mac': interface.get('hardware-address', '')
                         })
                 if 'inet6' in interface:
                     ip = interface['inet6'].split('/')[0]
                     if ip != '::1' and not ip.startswith('fe80:'):
                         ip_addresses.append({
                             'address': interface['inet6'],
-                            'interface': interface.get('name', 'eth0')
+                            'interface': interface.get('name', 'eth0'),
+                            'mac': interface.get('hardware-address', '')
                         })
-    except Exception:
-        pass
-    
+    except requests.exceptions.HTTPError as e:
+        # Guest agent not running, VM offline, or no permission — expected cases
+        if e.response is not None and e.response.status_code in (500, 501, 403):
+            print(f"      ⓘ IP discovery skipped for {vm_type} {vm_id} (status {e.response.status_code})")
+        else:
+            print(f"      ✗ IP discovery error for {vm_type} {vm_id}: {e}")
+    except Exception as e:
+        print(f"      ✗ Unexpected error in IP discovery for {vm_type} {vm_id}: {e}")
+
     return ip_addresses
 
 
@@ -311,17 +320,18 @@ def process_vm(node_name, vm, cluster, vm_type='qemu'):
         print(f"    \u2717 Error with {type_label} {vm_name} (NetBox API): {e}")
         return
     
-    sync_vm_interfaces(node_name, vm_id, vm_name, vm_type, status, existing_vm)
+    sync_vm_interfaces(node_name, vm_id, vm_name, vm_type, status, existing_vm, vm_config)
 
 
-def sync_vm_interfaces(node_name, vm_id, vm_name, vm_type='qemu', vm_status='offline', vm_obj=None):
+def sync_vm_interfaces(node_name, vm_id, vm_name, vm_type='qemu', vm_status='offline', vm_obj=None, vm_config=None):
     """Sync VM network interfaces and IP addresses"""
     try:
-        if vm_type == 'qemu':
-            vm_config = proxmox.nodes(node_name).qemu(vm_id).config.get()
-        else:
-            vm_config = proxmox.nodes(node_name).lxc(vm_id).config.get()
-        
+        if vm_config is None:
+            if vm_type == 'qemu':
+                vm_config = proxmox.nodes(node_name).qemu(vm_id).config.get()
+            else:
+                vm_config = proxmox.nodes(node_name).lxc(vm_id).config.get()
+
         if not vm_obj:
             return
         
