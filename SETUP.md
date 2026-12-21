@@ -116,13 +116,15 @@ git clone https://github.com/FunkyMonkey412/Proxmox-to-Netbox.git
 cd Proxmox-to-Netbox
 
 python3 -m venv venv
-venv/bin/pip install proxmoxer pynetbox requests python-dotenv
+venv/bin/pip install -r requirements.txt
 
 cp .env.example .env
 # Edit .env with your values
 ```
 
-Once the script runs successfully, consider scheduling it with a cronjob to keep NetBox in sync automatically.
+> **SSL verification:** Enabled by default (`VERIFY_SSL=true`). If your Proxmox or NetBox uses self-signed certificates, set `VERIFY_SSL=false` in `.env`. Be aware that disabling SSL verification makes you vulnerable to man-in-the-middle attacks.
+
+Once the script runs successfully, consider scheduling it with a cronjob to keep NetBox in sync automatically:
 
 ---
 
