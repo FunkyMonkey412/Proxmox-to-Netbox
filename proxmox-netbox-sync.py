@@ -20,45 +20,70 @@ from requests.packages.urllib3.exceptions import InsecureRequestWarning
 
 load_dotenv()
 
+logger = logging.getLogger("proxmox-netbox-sync")
+
 MAC_PATTERN = re.compile(r'^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$')
 
-# Configuration
-PROXMOX_HOST = os.environ["PROXMOX_HOST"]
-PROXMOX_TOKEN_USER = os.environ["PROXMOX_TOKEN_USER"]
-PROXMOX_TOKEN_ID = os.environ["PROXMOX_TOKEN_ID"]
-PROXMOX_TOKEN_SECRET = os.environ["PROXMOX_TOKEN_SECRET"]
+QEMU_NIC_TYPES = {
+    'virtio', 'e1000', 'e1000-82540em', 'e1000-82544gc',
+    'e1000-82545em', 'vmxnet3', 'rtl8139', 'ne2k_pci', 'pcnet'
+}
 
-NETBOX_URL = os.environ["NETBOX_URL"]
-NETBOX_TOKEN = os.environ["NETBOX_TOKEN"]
+# Populated by setup() from environment variables
+PROXMOX_HOST = None
+PROXMOX_TOKEN_USER = None
+PROXMOX_TOKEN_ID = None
+PROXMOX_TOKEN_SECRET = None
+NETBOX_URL = None
+NETBOX_TOKEN = None
+CLUSTER_NAME = "Proxmox-Cluster"
+CLUSTER_TYPE_NAME = "Proxmox"
+VERIFY_SSL = True
 
-CLUSTER_NAME = os.getenv("CLUSTER_NAME", "Proxmox-Cluster")
-CLUSTER_TYPE_NAME = os.getenv("CLUSTER_TYPE_NAME", "Proxmox")
-
-# SSL verification: default True, set VERIFY_SSL=false to disable (self-signed certs)
-VERIFY_SSL = os.getenv("VERIFY_SSL", "true").lower() not in ("false", "0", "no")
-
-if not VERIFY_SSL:
-    requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
-    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-    logging.warning("SSL verification is DISABLED. This is unsafe for production use.")
-
-# Connect to Proxmox
-proxmox = ProxmoxAPI(
-    PROXMOX_HOST,
-    user=PROXMOX_TOKEN_USER,
-    token_name=PROXMOX_TOKEN_ID,
-    token_value=PROXMOX_TOKEN_SECRET,
-    verify_ssl=VERIFY_SSL
-)
-
-# Setup NetBox session
-session = requests.Session()
-session.verify = VERIFY_SSL
+proxmox = None
+session = None
 
 # Cache for NetBox objects to avoid repeated API calls
 _NB_CACHE = {}
 
-logger = logging.getLogger("proxmox-netbox-sync")
+
+def setup():
+    """Load configuration from environment and initialize API clients."""
+    global PROXMOX_HOST, PROXMOX_TOKEN_USER, PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET
+    global NETBOX_URL, NETBOX_TOKEN, CLUSTER_NAME, CLUSTER_TYPE_NAME, VERIFY_SSL
+    global proxmox, session
+
+    required = ["PROXMOX_HOST", "PROXMOX_TOKEN_USER", "PROXMOX_TOKEN_ID",
+                "PROXMOX_TOKEN_SECRET", "NETBOX_URL", "NETBOX_TOKEN"]
+    missing = [k for k in required if not os.environ.get(k)]
+    if missing:
+        raise ValueError(f"Missing required environment variables: {', '.join(missing)}")
+
+    PROXMOX_HOST = os.environ["PROXMOX_HOST"]
+    PROXMOX_TOKEN_USER = os.environ["PROXMOX_TOKEN_USER"]
+    PROXMOX_TOKEN_ID = os.environ["PROXMOX_TOKEN_ID"]
+    PROXMOX_TOKEN_SECRET = os.environ["PROXMOX_TOKEN_SECRET"]
+    NETBOX_URL = os.environ["NETBOX_URL"]
+    NETBOX_TOKEN = os.environ["NETBOX_TOKEN"]
+    CLUSTER_NAME = os.getenv("CLUSTER_NAME", "Proxmox-Cluster")
+    CLUSTER_TYPE_NAME = os.getenv("CLUSTER_TYPE_NAME", "Proxmox")
+    VERIFY_SSL = os.getenv("VERIFY_SSL", "true").lower() not in ("false", "0", "no")
+
+    if not VERIFY_SSL:
+        requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        logger.warning("SSL verification is DISABLED. This is unsafe for production use.")
+
+    proxmox = ProxmoxAPI(
+        PROXMOX_HOST,
+        user=PROXMOX_TOKEN_USER,
+        token_name=PROXMOX_TOKEN_ID,
+        token_value=PROXMOX_TOKEN_SECRET,
+        verify_ssl=VERIFY_SSL
+    )
+
+    session = requests.Session()
+    session.verify = VERIFY_SSL
 
 
 def get_nb_cache(key, fetch_func):
@@ -66,12 +91,6 @@ def get_nb_cache(key, fetch_func):
     if key not in _NB_CACHE:
         _NB_CACHE[key] = fetch_func()
     return _NB_CACHE[key]
-
-
-def clear_nb_cache():
-    """Clear the NetBox cache."""
-    global _NB_CACHE
-    _NB_CACHE = {}
 
 
 def nb_api(method, endpoint, data=None, params=None):
@@ -113,12 +132,6 @@ def nb_api(method, endpoint, data=None, params=None):
 
     response.raise_for_status()
     return response.json() if response.content else None
-
-
-QEMU_NIC_TYPES = {
-    'virtio', 'e1000', 'e1000-82540em', 'e1000-82544gc',
-    'e1000-82545em', 'vmxnet3', 'rtl8139', 'ne2k_pci', 'pcnet'
-}
 
 
 def parse_mac_from_config(config_value, vm_type='qemu'):
@@ -516,6 +529,13 @@ def main():
         format='%(asctime)s %(levelname)s %(message)s',
         handlers=handlers
     )
+
+    try:
+        setup()
+    except ValueError as e:
+        logger.error(str(e))
+        logger.error("Copy .env.example to .env and fill in your values.")
+        sys.exit(1)
 
     logger.info("=" * 60)
     logger.info("Starting Proxmox to NetBox sync...")
